@@ -8,70 +8,75 @@ Compiled from [JamePeng's fork](https://github.com/JamePeng/llama-cpp-python) wh
 
 ---
 
-## Latest Release Notes (v0.4.7+sycl · 2026-11-13)
+## Latest Release Notes (v0.4.9+sycl · 2026-12-01)
 
-**Key highlights: oneAPI 2026.2 build migration + the exclusion list grows to 6 DLLs (now including `mkl_intel_thread.3.dll`) + performance on par with 0.4.6 + upstream MTP device states and multi-GGUF shard support**
+**Key highlights: image encoding 10× faster (vision encoder reaches the oneDNN GPU path for the first time) + generation +7.4% + both upstream 0.4.8 and 0.4.9 in one release (including the breaking llama.cpp 1.0 API migration)**
 
-- Upgraded to llama-cpp-python **0.4.7** (based on JamePeng `c7c7055`, llama.cpp `2a4daf0e0` = b12345, **171 submodule commits**, zero local patches; **16 commits** since 0.4.6's `1dd04be`, one of which only bumps the version and five only move the submodule pointer)
-- **🆕 The exclusion list grows from 5 to 6 DLLs (the change you most need to know about)**: **`mkl_intel_thread.3.dll` (38.95 MiB)** is now excluded too — the `ggml-sycl.dll` built with oneAPI 2026.2 imports it, and shipping it would inflate the wheel from 43 MB to about **84 MB**. Full exclusion list: `dnnl.dll`, `mkl_core.3.dll`, `mkl_sycl_blas.6.dll`, `mkl_tbb_thread.3.dll`, `tbb12.dll`, `mkl_intel_thread.3.dll`, so the **wheel stays at 43 MB (43.13 MiB)**. Upstream landed **`#32005`** doing the very same thing for its Windows SYCL release package — this is a general 2026.2 issue
-- **⚠️ `setvars.bat` is mandatory**: every excluded DLL must come from the target machine's oneAPI. **Drop `setvars.bat` from your launcher and `ggml-sycl.dll` fails to load and silently falls back to CPU, with no loud error.** A "no-setvars" variant (bundling 12 extra DLLs and rewiring the `lib/` search path) was tried and rejected: B580 on 2026.2 requires the **Level Zero v2 adapter**, but `ur_adapter_level_zero_v2.dll` fails with **error 127 (missing entry point)**, falling back to `[opencl:gpu:0]`
-- **oneAPI 2026.2 build migration**: compiler moves from clang **22 to 23** (`icx` 2026.2.0 Build 20261001) with **no build-flag changes**; the bundled oneDNN is still **3.13.2** (the 2026.2 installer's `dnnl` directory still points at 2026.1) and no runtime DLL was renamed. **This wheel is built and measured with 2026.2. If you are still on 2026.1**, the required runtime DLL names match (2026.1 also ships `mkl_intel_thread.3.dll`), but that combination is **not tested here** — just load it through `setvars.bat` as usual
-- **Upstream core highlights** (all backwards compatible for this plugin): **MTP device-side hidden-state transfer** (new `draft_n_ubatch`, `LLAMA_MTP_DEV=0` forces the host path; this plugin uses no speculative decoding, so it does not apply); **`Llama(model_shards=...)` / `SpecConfig.draft_model_shards`** for extra GGUF shards and external PLE tables; **bindings alignment** (NextN device-state, architecture-capability, decision-label, `moe_cache_cpu_share`); **MTMD audio ABI + mono f32 PCM streaming resampler + Kimi K3.1 image placeholders**; **grammar** gains numeric `allOf` intersections and corrected chess / Japanese-rules grammars (`llama_grammar.py` changes for the first time)
-- **⚠️ Self-builders must pin vendor to `2a4daf0e0`**: upstream states this revision sits **before** `ggml : prune` (`29dbbad2b`) and `llama : prune` (`8ca5a8008`), and that native libraries **must be rebuilt from it** to match the updated context and audio parameter ABIs. **This build uses exactly that revision — do not rebuild from a later prune commit**
-- **None of the 13 SYCL items targets throughput, so performance is flat versus 0.4.6 (expected)**: **`#31285` rejects over-VRAM allocations and adds `GGML_SYCL_BMG_VRAM_CHECK` (default 1)** — applies to **BMG only**, so **it is on by default on B580**; an oversized allocation now logs `cannot allocate ... MiB` and is refused instead of crashing the driver; `#31138` makes the oneDNN FA cache thread-safe; `#31784` fixes `CLAMP` for strided views; `#31896` MUL_MAT src1 precision gating (the F32 path here is unchanged); `#31126`/`#32013` cache the device-id; `#31873` AOT above 4 GB (we run JIT); `#30156` device-side MoE scheduler (dense model, does not apply); `#31574` is **Alchemist / A770 only**, not B580; `#30802` YaRN (not enabled); `#30857` `SWIGLU_OAI` f16 (this build has `F16: no`); `#31465` CPY rounding precision (model has none of those types)
-- **⚠️ One easy misread**: `#31084` (CUDA / Metal radix Top-K determinism) **contains no SYCL code changes** (only `ggml-cuda`, `ggml-metal` and tests), so it must not be counted as a SYCL item
-- **Plugin compatibility: zero changes needed**: `Llama.__init__` **76 params**, `create_chat_completion` **55 params**, `GenericMTMDChatHandler.__init__` **6 params** — all identical to 0.4.6. [comfyui-sg-llama-cpp](https://github.com/allanmeng/comfyui-sg-llama-cpp) needs no changes
-- **New APIs all live in `_internals` (easy trap when writing probe scripts)**: `suppress_tokens` / `classifier_free_guidance` are on `llama_cpp._internals.LlamaModel`, and `supports_embd_row` / `set_embeddings_layer_inp_dev` on `llama_cpp._internals.LlamaContext` — **the top-level `llama_cpp` package does not export `LlamaModel` / `LlamaContext`**, so `hasattr(llama_cpp.LlamaModel, ...)` reports a false negative
-- **Memory footprint identical to 0.4.3 / 0.4.5 / 0.4.6**: `SYCL0 compute buffer` **513.02 MiB**, `SYCL_Host` **28.03 MiB**, `matches expectation` on both cold and warm runs — no growth, no leak; the new BMG VRAM check **did not fire** on the 4032-token large image
-- **2 new SYCL environment variables**: **`GGML_SYCL_BMG_VRAM_CHECK`** (default `1`, BMG VRAM check, set `0` to disable) and **`GGML_SYCL_MMID_SCHED`** (default `1`, device-side MoE scheduling, MoE models only); nothing was removed, other defaults are unchanged, and `GGML_SYCL_ENABLE_GRAPH` still defaults to `0`
-- **Build note**: clean single pass (10 min 28 s); the `-fsycl` device compile **deadlocked a second time** at `fattn-vec-instance-q4_0-f16.cpp` (CPU flat), and a process-tree kill plus a rerun cleared it — same root cause as the 0.4.5 link-stage deadlock, **not a code issue**
-- **⚠️ Known integration note (carried over from 0.3.48 / 0.3.49 / 0.4.0 / 0.4.1 / 0.4.2 / 0.4.3 / 0.4.5): hybrid vision model + `ctx_checkpoints=0` first-decode crash**
+- Upgraded to llama-cpp-python **0.4.9** (based on JamePeng `eee0c2e`, llama.cpp `779b413a6` = **b12881**, **536 submodule commits**, zero local patches; **71 commits** since 0.4.7's `c7c7055`, **covering both upstream 0.4.8 and 0.4.9**)
+- **🚀 This is a genuine performance release — all three gains trace back to source, not measurement noise**: image encode **11158 → 1099 ms (−90.2%)**, generation **90.66 → 97.33 t/s (+7.4%)**, total time on the same image **38.22 → 23.00 s (−39.8%)**. See the performance section below
+- **🖼️ Why image encoding is 10× faster (`#32109`)**: the first check in the oneDNN SDPA graph used to be `if (!mask || ...) return false;` — **a mask was mandatory to take the fused GPU path**, and **vision encoders are non-causal and pass no mask**, so every previous release fell back to the generic SYCL FA path. This release adds a **mask-less SDPA graph** (drops the Add node; the source comment literally says *"e.g. vision encoders"*), so vision attention reaches oneDNN for the first time. `GGML_SYCL_FA_ONEDNN: 1` here
+- **⚡ Why generation is +7.4% (this model is a GDN hybrid, not a pure SWA one)**: its metadata carries `qwen35.ssm.*` (`state_size = 128`, `conv_kernel = 4`) plus `full_attention_interval = 4` and `block_count = 32`, i.e. **24 gated-delta-net layers + 8 full-attention layers**. The former hit **`#31762` GDN ESIMD kernel** (guard `S_v == 128` — an **exact match** here) along with `#32456` / `#31669` / `#31355`; the latter hit **`#30606` BMG D=256 single-query FA vector kernel** (`key_length = 256`, B580 is BMG G21); all layers additionally gain `#31753` fused ADD / RMS_NORM / MUL
+- **⚠️ Breaking migrations (upstream 0.4.8; this plugin is unaffected)**: llama.cpp 1.0 alignment — `LlamaModel.token_cls()` and `defrag_thold` removed, `GGML_PREC_DEFAULT` → `GGML_PREC_UNDEFINED`, RPC protocol 9 → 10; 0.4.9 then moved Python inference to **`llama_batch_ext`** and added an `n_ubatch` bounds check for **non-causal decode**. **Every symbol was grepped against the plugin source — zero references; the plugin is causal and feeds large images as `2048 + 1984` chunks, so the check never fires**
+- **⚠️ MTMD handlers are now bound to their `Llama` instance (upstream 0.4.8)**: `MTMDBaseHandler` rejects cross-model reuse after initialization. **This plugin builds a fresh `Llama()` each round when `memory_cleanup != persistent` (so a fresh handler each time), and reuses one instance under `persistent` — neither path trips it**
+- **⚠️ Self-builders: the vendor-pin rule has changed**: 0.4.7 required pinning *before* the prune commits (`2a4daf0e0`); **this release's pin `779b413a6` already contains `ggml : prune` and `llama : prune`**, and upstream absorbed the ABI break through the 1.0 migration. **The 0.4.7 warning no longer applies to 0.4.9** — but do not pair a 0.4.7-era Python binding with these DLLs either, the ABIs are incompatible
+- **Packaging unchanged (Option A slim), still 6 exclusions**: `dnnl.dll`, `mkl_core.3.dll`, `mkl_sycl_blas.6.dll`, `mkl_tbb_thread.3.dll`, `tbb12.dll`, `mkl_intel_thread.3.dll`, and **`call setvars.bat` must stay in the launcher** (removing it silently falls back to CPU). `ggml-sycl.dll` now also imports `libimalloc.dll` (from `oneAPI/mkl/2026.2/bin`), which is **already on the `setvars.bat` PATH and needs no bundling**
+- **Wheel 43.13 → 47.54 MiB (45,220,961 → 49,847,300 B)**; the increase comes almost entirely from `ggml-sycl.dll` (**75.46 → 82.38 MB, +6.60 MiB**) — the new ESIMD fused GEMM and GDN kernels. Package layout is unchanged: **49 entries / 26 `.py` / 15 DLL paths**, zero leakage of the 6 excluded DLLs
+- **Plugin compatibility: zero changes needed**: `Llama.__init__` **76 params**, `create_chat_completion` **55 params**, `GenericMTMDChatHandler.__init__` **6 params** — all identical to 0.4.7. [comfyui-sg-llama-cpp](https://github.com/allanmeng/comfyui-sg-llama-cpp) needs no changes
+- **Memory footprint identical to 0.4.3 through 0.4.7**: `SYCL0 compute buffer` **513.02 MiB**, `SYCL_Host` **28.03 MiB**, `matches expectation` on both cold and warm runs — no growth, no leak
+- **3 new SYCL environment variables**: **`GGML_SYCL_FUSE_CONV_WINDOW`** (default `1`, fused recurrent convolution window), **`GGML_SYCL_MMID_ESIMD`** (default `1`, fused GEMM via the register-operand ESIMD kernel, avoiding SLM), **`GGML_SYCL_FA_TILE_DEBUG`** (default `0`, debug only). Source-reference count **42 → 45**, nothing removed, and `GGML_SYCL_ENABLE_GRAPH` still defaults to `0`
+- **⚠️ Cold-run generation is half the warm speed — new in this release, do not misjudge it**: the new decode-only kernels (GDN ESIMD, D=256 FA vector, fused RMS_NORM) only fire at `n_tokens = 1`, so **prefill never touches them and cannot JIT them ahead of time**; the first generation compiles them on the spot (~13.6 s). **Ignore the speed on the first run after an upgrade or driver change; the second run is the real number**
+- **`find_slot: non-consecutive token position` warnings are gone (improvement)**: 0.4.7 and earlier printed 8 of them per image batch; **both runs here printed zero**, most likely because the `llama_batch_ext` migration changed the batch position check
+- **Build note**: clean single pass (**11 min 21 s**); macros `XMX: yes` / `GRAPH: yes` / `LEVEL_ZERO: yes` / `VMM: yes` / `DNNL: yes` / `F16: no`; device `[level_zero:gpu:0]` / 160 CUs / `Reorder=Y`
+- **⚠️ Known integration note (carried over since 0.3.48): hybrid vision model + `ctx_checkpoints=0` first-decode crash**
 
-- Symptom: hybrid vision models with SWA layers (e.g. Qwen3.5), on large images (~4000+ vision tokens), prefill succeeds but **first decode token crashes** (`failed to prepare attention ubatches` / `failed to find a memory slot for batch of size 1`)
+- Symptom: GDN-hybrid vision models such as Qwen3.5 (24 gated-delta-net layers + 8 full-attention layers), on large images (~4000+ vision tokens), prefill succeeds but **first decode token crashes** (`failed to prepare attention ubatches` / `failed to find a memory slot for batch of size 1`)
 - Root cause: caller passing `ctx_checkpoints=0` forces the hybrid model down a "Bypassing rollback" fast-path that has no slot headroom for the first decode token on large prefills
-- **Status in this release: still not re-tested specifically.** 0.4.6 added a round of safety cleanup around context capacity and sampler lifetime (`n_ctx_seq`, early rejection of oversized embedding inputs, samplers retained until context destruction), and 0.4.7 aligns context parameters with `moe_cache_cpu_share`; both hardware runs in this release (cold + warm) kept `ctx_checkpoints=-1` and did not trigger the issue
+- **Status in this release: still not re-tested specifically.** 0.4.6 added a round of safety cleanup around context capacity and sampler lifetime (`n_ctx_seq`, early rejection of oversized embedding inputs, samplers retained until context destruction), and 0.4.9 moved Python inference to `llama_batch_ext` with an early `n_ubatch` bounds check for non-causal decode; both hardware runs in this release (cold + warm) kept `ctx_checkpoints=-1` and did not trigger the issue
 - Workaround: **keep the default `ctx_checkpoints=-1`**
 - **✅ Official recommended plugin fixed**: [comfyui-sg-llama-cpp](https://github.com/allanmeng/comfyui-sg-llama-cpp) changed the default to `-1` in `1f0fc15` with a reactive `n_ctx` hint. No manual handling needed when using this plugin
 - **This wheel has no such bug**: pure `llama_cpp.Llama` on the same model + large image at `n_ctx=8192` verified working
 
-**🚀 Measured performance (Qwen3.5-4B vision model + images, 0.4.7, Intel Arc B580):**
+**🚀 Measured performance (Qwen3.5-4B vision model + images, 0.4.9, Intel Arc B580):**
 
-> ✅ The test machine is an **Intel Arc B580 Graphics** with the exact same driver as 0.4.6 (SYCL 20.1 / `1.17.39894+4` / 160 CUs / `Reorder=Y`), so the hardware side introduces no variable. **⚠️ However the warm run does not use the same image as the 0.4.6 baseline** (0.4.7: **2336×1760 / 4015 tokens**; 0.4.6: **1792×2304 / 4032 tokens**), so **only rate metrics get a cross-version Δ — image encode time and total time are not compared**.
+> ✅ **This warm run uses the same image as the 0.4.6 baseline** (1792×2304 / 4032 vision tokens / 4059 prompt tokens), so **every metric can be compared strictly** — the "different image, rates only" limitation from 0.4.7 is gone.
+>
+> ⚠️ **The driver moved slightly**: `1.17.39894+4` → **`1.17.39894+6`** (same SYCL 20.1 line, build number only). Strictly speaking this is not a pure software variable, but a patch-level bump cannot explain double-digit percentage shifts.
 
-| Metric | Large image 2336×1760 (warm) | Large image 1792×2304 (cold, reference only) |
+| Metric | Large image 1792×2304 (warm) | Large image 1792×2304 (cold, reference only) |
 |--------|------------------------------|----------------------------------------------|
-| Vision tokens | 4015 | 4032 |
-| Image encode time | **11233 ms** (clip_encode) | 26731 ms (clip_encode) |
-| Image decode time | 1125 ms (1/2) + 1451 ms (2/2) | 3935 ms (1/2) + 3161 ms (2/2) |
-| Prompt eval | **1328.76 t/s** (3041.93 ms / 4042 tokens) | 31.59 t/s (128494.43 ms / 4059 tokens) |
-| Generation speed | **90.02 t/s** (eval 12897.76 ms / 1161 runs) | 90.53 t/s (eval 13774.83 ms / 1247 runs) |
-| Total time | 42.03 s | 191.62 s |
-| load time | 131.20 ms | 66111.51 ms |
+| Vision tokens | 4032 | 4032 |
+| Image encode time | **1099 ms** (clip_encode) | 10346 ms (clip_encode) |
+| Image decode time | 1123 ms (1/2) + 1396 ms (2/2) | 1317 ms (1/2) + 1381 ms (2/2) |
+| Prompt eval | **1351.06 t/s** (3004.31 ms / 4059 tokens) | 31.11 t/s (130456.75 ms / 4059 tokens) |
+| Generation speed | **97.33 t/s** (eval 11753.64 ms / 1144 runs) | 46.53 t/s (eval 26114.78 ms / 1215 runs) |
+| Total time | **23.00 s** | 181.94 s |
+| load time | 125.94 ms | 89538.87 ms |
 | SYCL compute buffer | SYCL0 513.02 MiB / SYCL_Host 28.03 MiB | same as left |
 
-**Against 0.4.6 — rate metrics only** (different images):
+**Against 0.4.6 — same image, same token count** (1792×2304 / 4032 tokens, both warm):
 
-| Item | 0.4.6 | 0.4.7 | Δ |
+| Item | 0.4.6 | 0.4.9 | Δ |
 |------|-------|-------|---|
-| Prompt eval (warm) | 1330.03 t/s | **1328.76 t/s** | **flat (−0.10%)** |
-| Generation speed (warm) | 90.66 t/s | **90.02 t/s** | −0.71% (within noise) |
-| Generation speed (cold) | 89.89 t/s | **90.53 t/s** | +0.7% (within noise) |
+| Image encode | 11158 ms | **1099 ms** | **−90.2%** |
+| Prompt eval | 1330.03 t/s | **1351.06 t/s** | **+1.6%** |
+| Generation speed | 90.66 t/s | **97.33 t/s** | **+7.4%** |
+| Total time | 38.22 s | **23.00 s** | **−39.8%** |
 | SYCL compute buffer | 513.02 / 28.03 MiB | same | identical |
 
-> Test scene: Qwen3.5-4B-Uncensored-Q4_K_M + mmproj-BF16, hybrid architecture (with SWA layers), `ctx_checkpoints=-1`, `n_ctx=8192`, `n_batch=2048` (large image fed as `2048 + 1967`).
+> Test scene: Qwen3.5-4B-Uncensored-Q4_K_M + mmproj-BF16, GDN hybrid architecture (24 gated-delta-net layers + 8 full-attention layers), `ctx_checkpoints=-1`, `n_ctx=8192`, `n_batch=2048` (large image fed as `2048 + 1984`).
 >
-> **Why this release gains nothing — expected, not a failed optimization**: the 13 SYCL items break down as packaging fix (`#32005`), allocation guard (`#31285`), thread safety and failure memoization (`#31138`), `CLAMP` correctness (`#31784`), precision semantics (`#31896`), device-id caching micro-optimizations (`#31126` / `#32013`), AOT (`#31873`), MoE scheduling (`#30156`), an Alchemist-only un-gate (`#31574`), YaRN (`#30802`), CPY rounding precision (`#31465`), and `SWIGLU_OAI` f16 (`#30857`) — **none targets `mul_mat` throughput**. 0.4.6's +5.9% came from the `#31013` / `#31008` / `#31325` MMVQ templating batch, and this release has no comparable commit.
+> **All three gains trace back to source — none is measurement noise**: ① **image encode −90%** = `#32109` puts the vision encoder's mask-less SDPA on the oneDNN GPU path for the first time (the old `if (!mask || ...) return false;` skipped it entirely); ② **generation +7.4%** = 24/32 GDN layers hit the `#31762` ESIMD kernel (exact `state_size = 128` match) plus `#32456` / `#31669` / `#31355`, 8/32 full-attention layers hit the `#30606` BMG D=256 FA vector kernel, and every layer gains `#31753` fused ops; ③ **prompt eval +1.6%** is small and expected — prefill is batched matmul, helped by `#31428` (XMX without SLM staging) and `#31753`, while the GDN ESIMD kernel mostly targets decode. **Do not read that as "prefill was not optimized"**.
 >
-> **The two independent generation readings agree closely**: 90.53 cold, 90.02 warm — only **0.57%** apart across two image sizes and two cache states, so the metric is stable and reproducible; the gap to 0.4.6's 90.66 is measurement noise.
+> **⚠️ Cold-run generation at 46.53 t/s is half the warm speed — new in this release, do not judge performance by it**: the new decode-only kernels (GDN ESIMD, D=256 FA vector, fused RMS_NORM) only fire at `n_tokens = 1`, so **prefill never touches them and cannot JIT them ahead of time**; the first generation compiles them on the spot, costing about **13.6 s**. The same cost shows up in image encoding (10346 ms cold vs 1099 ms warm, ~9.2 s of JIT). **0.4.7 and earlier had cold and warm generation almost identical (90.53 vs 90.02) precisely because there were no new decode-only kernels.**
 >
-> **The cold-run figure (191.62 s) cannot be compared**: on a brand-new DLL, `load time` hits 66.1 s, `clip_encode` 26.7 s and prompt eval 31.59 t/s because Level Zero's program cache is fully invalidated and every kernel is re-JITed. **That cost is one-off** — the second run drops `load time` to 131 ms and restores prompt eval to 1328.76 t/s. Generation speed is already normal in the cold run, because the decode kernels finish JITing during encode.
+> **That cost is one-off**: `load time` falls from 89538.87 ms to 125.94 ms, proving the Level Zero program cache took effect. **Ignore the speed on the first run after an upgrade or driver change; the second run is the real number.**
 
 **Community feedback:**
 
 > ✅ **"Qwen 3.8 27B working fine with `llama_multimodal.GenericMTMDChatHandler`"** — vision model compatibility confirmed
 > See: https://github.com/JamePeng/llama-cpp-python/discussions/169#discussioncomment-18036209
 
-**Wheel**: `llama_cpp_python-0.4.7+sycl-cp313-cp313-win_amd64.whl` (**43.13 MiB / 45,220,961 B**, md5 `cbede18e0214fadc5c980d773a9e43ac`, slim build, **requires oneAPI 2026.2** and `setvars.bat` in the launcher)
+**Wheel**: `llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl` (**47.54 MiB / 49,847,300 B**, md5 `43ad5b2d962c453327a88a9ebe9f0877`, slim build, **requires oneAPI 2026.2** and `setvars.bat` in the launcher)
 
 > 📥 **Download oneAPI 2026.2**
 >
@@ -108,7 +113,7 @@ pip uninstall llama-cpp-python -y
 #### Step 2: Install the New Wheel
 
 ```bat
-pip install llama_cpp_python-0.4.7+sycl-cp313-cp313-win_amd64.whl
+pip install llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl
 ```
 
 #### Step 3: Update Your ComfyUI Plugin
@@ -149,7 +154,7 @@ Starting from 0.3.43, the build environment was upgraded to **Intel oneAPI Base 
 
 ### 2. Wheel packaging: Option A (slim build, no oneAPI runtime bundled)
 
-Starting from 0.3.45, the published wheels use **Option A (slim)**: oneAPI runtime DLLs are **NOT bundled** (`dnnl.dll`, `mkl_core.3.dll`, `mkl_sycl_blas.6.dll`, `mkl_tbb_thread.3.dll`, `tbb12.dll` are all removed), keeping the wheel at ~36–43 MB.
+Starting from 0.3.45, the published wheels use **Option A (slim)**: oneAPI runtime DLLs are **NOT bundled** (`dnnl.dll`, `mkl_core.3.dll`, `mkl_sycl_blas.6.dll`, `mkl_tbb_thread.3.dll`, `tbb12.dll`, `mkl_intel_thread.3.dll` are all removed), keeping the wheel at ~36–43 MB for 0.4.3–0.4.7 and **~47.5 MB from 0.4.9** (the increase is the new ESIMD fused GEMM and GDN kernels inside `ggml-sycl.dll`).
 
 > **🆕 Since 0.4.7 the exclusion list has 6 entries**: **`mkl_intel_thread.3.dll`** (38.95 MiB) is now excluded as well — the `ggml-sycl.dll` built with oneAPI 2026.2 imports it. Without the exclusion the wheel would grow from 43 MB to about 84 MB. **Like every other excluded item, this DLL is supplied by the target machine's oneAPI**, so `setvars.bat` in your launcher is not optional.
 
@@ -199,7 +204,7 @@ The SYCL runtime depends on Intel oneAPI. You do **not** need to install the ful
 |-----------|-----------|
 | Intel oneAPI DPC++/C++ Compiler | Provides the SYCL compiler (icx) and `OpenCL.dll` |
 | Intel oneAPI DPC++ Library | Provides `sycl9.dll` runtime (oneAPI 2026.2) |
-| Intel oneAPI Math Kernel Library (oneMKL) | Provides `mkl_core.3.dll`, `mkl_sycl_blas.6.dll`, `mkl_tbb_thread.3.dll`, and **`mkl_intel_thread.3.dll` (new dependency as of 0.4.7)** |
+| Intel oneAPI Math Kernel Library (oneMKL) | Provides `mkl_core.3.dll`, `mkl_sycl_blas.6.dll`, `mkl_tbb_thread.3.dll`, **`mkl_intel_thread.3.dll` (new dependency as of 0.4.7)**, and **`libimalloc.dll` (new dependency as of 0.4.9, lives in `oneAPI/mkl/2026.2/bin`)** |
 | Intel oneAPI Deep Neural Network Library (oneDNN) | Provides `dnnl.dll` |
 | Intel oneAPI Threading Building Blocks (oneTBB) | Provides `tbb12.dll` |
 
@@ -225,6 +230,7 @@ https://www.intel.com/content/www/us/en/developer/tools/oneapi/base-toolkit-down
 
 | Version | File | Size |
 |---------|------|------|
+| 0.4.9 | `llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl` | ~47.5 MB |
 | 0.4.7 | `llama_cpp_python-0.4.7+sycl-cp313-cp313-win_amd64.whl` | ~43 MB |
 | 0.4.6 | `llama_cpp_python-0.4.6+sycl-cp313-cp313-win_amd64.whl` | ~43 MB |
 | 0.4.5 | `llama_cpp_python-0.4.5+sycl-cp313-cp313-win_amd64.whl` | ~42 MB |
@@ -259,7 +265,7 @@ Download from [Releases](https://github.com/allanmeng/llama-cpp-python-sycl-wind
 
 ```bat
 pip uninstall llama-cpp-python -y
-pip install llama_cpp_python-0.4.7+sycl-cp313-cp313-win_amd64.whl
+pip install llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl
 ```
 
 Uninstalling first ensures a clean state.
@@ -419,7 +425,7 @@ This folder has no nodes, no dependencies, and will never be touched by ComfyUI 
 | Item | Version |
 |------|---------|
 | GPU | Intel Arc B580 Graphics (160 CUs / 12526 MB / `Reorder=Y`) |
-| Driver | SYCL 20.1 / driver `1.17.39894+4` |
+| Driver | SYCL 20.1 / driver `1.17.39894+6` |
 | OS | Windows 11 x64 |
 | Python | 3.13.11 |
 | oneAPI | **2026.2.0 Build 20261001** (icx, clang 23) |

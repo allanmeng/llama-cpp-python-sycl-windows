@@ -1,6 +1,6 @@
 # llama-cpp-python-sycl-windows Build Guide
 
-> **Last updated**: 2026-08-09
+> **Last updated**: 2026-12-01
 
 ## Chapter 1: Overview
 
@@ -34,14 +34,14 @@ Before building, make sure the following steps are complete:
 Download and install the latest Intel Arc GPU driver:
 👉 https://www.intel.com/content/www/us/en/download/785597/intel-arc-iris-xe-graphics-windows.html
 
-### 2.2 Intel oneAPI Base Toolkit (oneAPI 2026.1 recommended)
+### 2.2 Intel oneAPI Base Toolkit (oneAPI 2026.2 recommended)
 
 The SYCL runtime depends on Intel oneAPI, but you don't need the full toolkit — only the following components:
 
 | Component | Purpose |
 |-----------|---------|
 | Intel® oneAPI DPC++/C++ Compiler | Provides the SYCL compiler (icx) |
-| Intel® oneAPI DPC++ Library | Provides the sycl9.dll runtime (2026.1) |
+| Intel® oneAPI DPC++ Library | Provides the sycl9.dll runtime (2026.2) |
 | Intel oneAPI Math Kernel Library (oneMKL) | Provides the MKL SYCL runtime |
 | Intel oneAPI Deep Neural Network Library (oneDNN) | Provides dnnl.dll |
 | Intel oneAPI Threading Building Blocks (oneTBB) | Provides tbb12.dll |
@@ -53,13 +53,24 @@ Download Intel oneAPI Base Toolkit (choose "Custom Installation" during setup):
 > - During installation, choose "Custom Installation" and select only the components listed above to save a lot of disk space
 > - In oneAPI 2025+, the **DPC++ Library** is a separate component from the Compiler and must be checked individually
 
-**Why oneAPI 2026.1 is recommended?**
+**Why oneAPI 2026.2 is recommended?**
 
 - **Better Arc B-series (Battlemage) support**: This repository targets B-series GPUs such as the Intel Arc B580. Battlemage is a new architecture that requires a newer oneAPI for full SYCL kernel support and performance tuning; older versions (e.g., 2024.x) have incomplete B-series support.
 - **Annual alignment with PyTorch XPU 2.13**: oneAPI 2026 ↔ Intel Deep Learning Essentials 2026.0 ↔ PyTorch XPU 2.13 is the official yearly pairing with aligned ABI. Mismatched oneAPI and PyTorch XPU versions can cause runtime incompatibilities.
 - **Intel official recommendation**: Intel recommends using the latest oneAPI and drivers for best performance and compatibility.
 
-> ⚠️ **Note**: The prebuilt wheels in this repository (0.3.43 and later) are compiled with oneAPI 2026.1; the target machine must also have oneAPI 2026.1 installed (aligned with the build version). If you only need **pure captioning/inference** (no PyTorch XPU image generation), there is no hard Python version constraint; but if you also use PyTorch XPU for image generation, ensure PyTorch XPU ≥ 2.13.
+> ⚠️ **Note**: The prebuilt wheels in this repository (**0.4.7 and later**) are compiled with **oneAPI 2026.2**; the target machine must also have oneAPI 2026.2 installed (aligned with the build version). If you only need **pure captioning/inference** (no PyTorch XPU image generation), there is no hard Python version constraint; but if you also use PyTorch XPU for image generation, ensure PyTorch XPU ≥ 2.13.
+
+**Toolchain change (from 0.4.7)**
+
+Since **0.4.7**, this repository builds with **oneAPI 2026.2** (`icx` 2026.2.0 Build 20261001, clang **22 → 23**). **No build parameter changed**: `build_install.bat` still does `call setvars.bat --force` and then runs the same CMake arguments, with no new compiler switch; the bundled oneDNN stays at **3.13.2** (the oneAPI 2026.2 installer ships **no** 2026.2 oneDNN directory — `dnnl/latest` still points to 2026.1). Earlier wheels, **0.3.43 ~ 0.4.6**, were built with oneAPI 2026.1 (clang 22).
+
+| Wheel version | Built with | Target machine needs |
+|---------------|-----------|----------------------|
+| 0.3.43 ~ 0.4.6 | 2026.1 (clang 22) | oneAPI 2026.1 |
+| **0.4.7 and later** | **2026.2 (clang 23)** | **oneAPI 2026.2** |
+
+> ⚠️ **The two generations cannot be mixed**: `ggml-sycl.dll` built with oneAPI 2026.2 imports **`mkl_intel_thread.3.dll`** (~38.95 MiB) and **`libimalloc.dll`** as new dependencies. Both are provided by 2026.2's `setvars.bat` via `PATH` and are **not** shipped inside this repository's slim wheel. Running a 0.4.7+ wheel on a machine that only has 2026.1 makes `ggml-sycl.dll` fail to load and the SYCL backend **silently falls back to CPU** — no error, no warning, just a cliff-edge drop in speed. **Upgrade oneAPI together with the wheel.**
 
 ### 2.3 Visual Studio Build Tools (Required)
 
@@ -301,13 +312,13 @@ If Ninja is unavailable, CMake falls back to MSBuild and build time increases si
 
 Different Intel oneAPI versions have different SYCL backend support. If you hit build failures or runtime errors, consider:
 
-- Use **oneAPI 2026.1 or later** (all prebuilt wheels from 0.3.43 onward are compiled with oneAPI 2026.1; the runtime must align with the build version; older versions may lack some SYCL kernel support and have incomplete B-series GPU support)
+- Use **oneAPI 2026.2** (for 0.4.7 and later wheels) or **2026.1** (for 0.3.43 ~ 0.4.6 wheels), and the **installed version must match the wheel's build version** (see the table in 2.2); older versions may lack some SYCL kernel support and have incomplete B-series GPU support
 - After oneAPI upgrades, runtime DLL file names in `lib/` may change (e.g., `mkl_core.2.dll` → `mkl_core.3.dll`, `sycl8.dll` → `sycl9.dll`); always check with `dir` before deleting runtime DLLs
 - `setvars.bat` paths may differ between oneAPI major versions; always use your actual install path (this repo's test environment uses `F:\Intel-oneAPI\setvars.bat`):
 
 | oneAPI version | Common path |
 |----------------|-------------|
-| 2025+ (tested in this repo) | `F:\Intel-oneAPI\setvars.bat` (custom install path) |
+| 2026.1 / 2026.2 (tested in this repo) | `F:\Intel-oneAPI\setvars.bat` (custom install path) |
 | 2024+ (default install) | `C:\Program Files\Intel\oneAPI\setvars.bat` |
 | Older versions | `C:\Program Files (x86)\Intel\oneAPI\setvars.bat` |
 

@@ -1,6 +1,6 @@
 # llama-cpp-python-sycl-windows 编译指南
 
-> **最近更新时间**：2026-08-09
+> **最近更新时间**：2026-12-01
 
 ## 第一章：概述
 
@@ -34,14 +34,14 @@ llama-cpp-python 默认的 PyPI 版本不包含 SYCL 支持，需要自行编译
 从以下地址下载并安装最新的 Intel Arc 显卡驱动：
 👉 https://www.intel.com/content/www/us/en/download/785597/intel-arc-iris-xe-graphics-windows.html
 
-### 2.2 Intel oneAPI Base Toolkit（推荐安装 oneAPI 2026.1）
+### 2.2 Intel oneAPI Base Toolkit（推荐安装 oneAPI 2026.2）
 
 SYCL 运行时依赖 Intel oneAPI，但无需安装完整工具包，只需安装以下组件：
 
 | 组件 | 用途 |
 |------|------|
 | Intel® oneAPI DPC++/C++ Compiler | 提供 SYCL 编译器（icx） |
-| Intel® oneAPI DPC++ Library | 提供 sycl9.dll 运行时（2026.1 版本） |
+| Intel® oneAPI DPC++ Library | 提供 sycl9.dll 运行时（2026.2 版本） |
 | Intel oneAPI Math Kernel Library (oneMKL) | 提供 MKL SYCL 运行时 |
 | Intel oneAPI Deep Neural Network Library (oneDNN) | 提供 dnnl.dll |
 | Intel oneAPI Threading Building Blocks (oneTBB) | 提供 tbb12.dll |
@@ -53,13 +53,24 @@ SYCL 运行时依赖 Intel oneAPI，但无需安装完整工具包，只需安�
 > - 安装时选择「自定义安装」，只勾选上表中的组件，可节省大量磁盘空间
 > - oneAPI 2025+ 版本中，**DPC++ Library** 是独立于 Compiler 的组件，需单独勾选
 
-**为什么推荐 oneAPI 2026.1？**
+**为什么推荐 oneAPI 2026.2？**
 
 - **Arc B 系列（Battlemage）支持更好**：本仓库面向 Intel Arc B580 等 B 系列显卡。Battlemage 是新架构，需要较新的 oneAPI 才有完整的 SYCL kernel 支持与性能优化；较旧版本（如 2024.x）对 B 系列支持不完善。
 - **与 PyTorch XPU 2.13 年度对齐**：oneAPI 2026 ↔ Intel Deep Learning Essentials 2026.0 ↔ PyTorch XPU 2.13 是官方年度配对组合，ABI 对齐。若 oneAPI 版本与 PyTorch XPU 版本错位，可能出现运行时不匹配。
 - **Intel 官方建议**：官方推荐使用最新 oneAPI 与驱动以确保最佳性能与兼容性。
 
-> ⚠️ **注意**：本仓库预编译的 wheel（0.3.43 及以后）使用 oneAPI 2026.1 编译，部署时目标机也需安装 oneAPI 2026.1（版本需与编译时对齐）。如果只需要**纯反推/推理**（不依赖 PyTorch XPU 跑图），Python 版本无硬性限制；但若同时用 PyTorch XPU 跑图，需确保 PyTorch XPU ≥ 2.13。
+> ⚠️ **注意**：本仓库预编译的 wheel（**0.4.7 及以后**）使用 **oneAPI 2026.2** 编译，部署时目标机也需安装 oneAPI 2026.2（版本需与编译时对齐）。如果只需要**纯反推/推理**（不依赖 PyTorch XPU 跑图），Python 版本无硬性限制；但若同时用 PyTorch XPU 跑图，需确保 PyTorch XPU ≥ 2.13。
+
+**编译工具链变更（0.4.7 起）**
+
+自 **0.4.7** 起，本仓库改用 **oneAPI 2026.2**（`icx` 2026.2.0 Build 20261001，clang 由 **22** 升至 **23**）编译。**构建参数无需改动**：`build_install.bat` 仍是 `call setvars.bat --force` 后走同一套 CMake 参数，无需新增任何编译开关；随附 oneDNN 仍为 **3.13.2**（oneAPI 2026.2 安装包内**没有** 2026.2 版 oneDNN 目录，`dnnl/latest` 仍指向 2026.1）。再往前的 **0.3.43 ~ 0.4.6** 用 oneAPI 2026.1（clang 22）编译。
+
+| wheel 版本 | 编译所用 oneAPI | 目标机需安装 |
+|------------|----------------|--------------|
+| 0.3.43 ~ 0.4.6 | 2026.1（clang 22） | oneAPI 2026.1 |
+| **0.4.7 及以后** | **2026.2（clang 23）** | **oneAPI 2026.2** |
+
+> ⚠️ **两代不可混用**：oneAPI 2026.2 编出的 `ggml-sycl.dll` 新增导入 **`mkl_intel_thread.3.dll`**（约 38.95 MiB）与 **`libimalloc.dll`**，二者都由 2026.2 的 `setvars.bat` 放进 `PATH` 提供，本仓库的精简 wheel 不随包分发。若在只装了 2026.1 的机器上运行 0.4.7 及以后的 wheel，`ggml-sycl.dll` 会加载失败、SYCL 后端**静默回退 CPU** —— 不报错、不提示，只是速度断崖式下降。**升级 wheel 时请一并升级 oneAPI。**
 
 ### 2.3 Visual Studio Build Tools（必需）
 
@@ -301,13 +312,13 @@ Ninja 比 MSBuild 编译速度更快，尤其是在增量编译场景下。如�
 
 不同版本的 Intel oneAPI 对 SYCL 后端的支持有差异。如果遇到编译失败或运行时报错，建议：
 
-- 使用 **2026.1 及以后发布的 oneAPI 版本**（0.3.43 及以后的预编译 wheel 均基于 oneAPI 2026.1 编译，运行环境需与编译版本对齐；较老的版本可能缺少某些 SYCL kernel 支持，且与 B 系列显卡的配合不完整）
+- 使用 **oneAPI 2026.2**（0.4.7 及以后的 wheel）或 **2026.1**（0.3.43 ~ 0.4.6 的 wheel），且**安装版本必须与所用 wheel 的编译版本一致**（对应关系见 2.2）；较老的版本可能缺少某些 SYCL kernel 支持，且与 B 系列显卡的配合不完整
 - oneAPI 升级后，`lib/` 目录下的运行时 DLL 文件名可能发生变化（如 `mkl_core.2.dll` → `mkl_core.3.dll`、`sycl8.dll` → `sycl9.dll`），删除运行时 DLL 前务必以 `dir` 实际输出为准
 - 不同 oneAPI 大版本之间，`setvars.bat` 的路径可能不同，请以实际安装路径为准（本仓库测试环境为 `F:\Intel-oneAPI\setvars.bat`）：
 
 | oneAPI 版本 | 常见路径 |
 |-------------|---------|
-| 2025+（本仓库实测） | `F:\Intel-oneAPI\setvars.bat`（自定义安装路径） |
+| 2026.1 / 2026.2（本仓库实测） | `F:\Intel-oneAPI\setvars.bat`（自定义安装路径） |
 | 2024 及之后（默认安装） | `C:\Program Files\Intel\oneAPI\setvars.bat` |
 | 较旧版本 | `C:\Program Files (x86)\Intel\oneAPI\setvars.bat` |
 
