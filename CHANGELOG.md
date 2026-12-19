@@ -1,4 +1,99 @@
 # Changelog
+## [0.4.11+sycl] - 2026-12-20
+
+> ### ⚠️ 升级本版前，请先把 Intel oneAPI 更新到 2026.2
+>
+> 本 wheel 由 **oneAPI 2026.2**（clang 23）编译，其 `ggml-sycl.dll` 依赖 **`mkl_intel_thread.3.dll`** 等运行库（均由 oneAPI 提供，不随包分发）。**若目标机仍是 2026.1 或更早，SYCL 后端会加载失败并「静默回退 CPU」——不报错、不提示，只是速度断崖式下降。**
+>
+> 📥 **oneAPI 2026.2 下载**
+>
+> - 官方地址：https://www.intel.com/content/www/us/en/developer/tools/oneapi/oneapi-toolkit-download.html
+> - 网盘备用：https://pan.quark.cn/s/be61433cc224
+>
+> 安装前请先完全退出 ComfyUI 等调用该库的程序；安装完成后**重启**，并确认启动脚本中仍有 `call setvars.bat`。正常启动日志应出现 `GGML_SYCL_SUPPORT_LEVEL_ZERO_API: yes` 与设备 `[level_zero:gpu:0] Intel Arc ...`。
+
+### Changed from JamePeng (upstream 0.4.10-Milestone + 0.4.11)
+
+升级至 llama-cpp-python 0.4.11（基于 JamePeng `6c8a126`）。**本次一次性跨越两个上游版本**（0.4.10-Milestone + 0.4.11），距 0.4.9 的 `eee0c2e` 共 **66 个提交**；`vendor/llama.cpp` 由 `779b413a6`（b12881）推进至 **`e922afc6`**（**b13496**；llama.cpp `1.1.0 → 1.2.0`、GGML `1.1.1 → 1.3.0`；子模块跨 **615 个提交**，其中触及 `ggml/src/ggml-sycl` 的 **34 个**）。上游段头分别为 `[0.4.10-Milestone] Day-one Qwen4 multimodal chat and SystemOne decisions` 与 `[0.4.11] Muse Glimmer 1.5 and Wuffs in MTMD, Qwen4 Speculative Decoding Fixes, and Native API Alignment`。
+
+- **⚠️ 破坏性迁移：决策批 API 重写（上游 0.4.10）** —— `refactor(batch)!` 删除 `LlamaBatchExt` 的 `decision_order` / `decision_group` 及 `llama_decision_order`、`llama_batch_ext_set_decision_order` / `..._decision_group` 绑定，改用显式 **`pool_span` / `pool_spans` + `attn_scope` / `attn_scopes`**（配合 `batch.set_pool_span_type()`、`ctx.get_embeddings_pool_span()`）。**已逐项 grep 插件源码：上述符号零引用，不受影响。**
+- **⚠️ 新默认行为：图像 token 上限 2116（`#33377 mtmd: enforce no_realloc`，本版最需要留意）** —— `tools/mtmd/mtmd-model.h` 新增 `default_max_patches = 46 × 46 × 4` 与 `set_default_max_patches()`，**未显式设置上限时图像默认最多 2116 个 vision token**。本机实测同一张 1792×2304 大图由 0.4.9 的 **4032 tokens（`nx=1792, ny=2304`）缩到 2080 tokens（`nx=1280, ny=1664`）** —— 速度更快，但视觉细节随之下降。加载时会打印 `image max tokens is capped to 2116 by default ... use --image-max-tokens to raise it`。**要恢复 0.4.9 的细节，把插件的 `vision_image_max_tokens` 从 `-1` 调到 `4096`（本版已实测该取值，见性能段）。**
+- **RPC 协议 10 → 12**：0.4.10 预检 `11.0.0`、0.4.11 预检 `12.0.0`，旧客户端 / 服务端会报协议不匹配。**单机推理不用 RPC，不受影响。**
+- **MTMD 媒体 ABI 对齐（`#33377` 等）**：Python 侧视频元数据与媒体初始化布局已在 0.4.11 对齐到 llama.cpp `e43fe3ba5`，**自建者必须用匹配的 vendor revision 重建原生库**；本 wheel 已按 `e922afc6` 重建。新增：Wuffs 替代 `stb_image` 解码（JPEG / PNG / GIF / BMP / TGA / 二进制 PPM/PGM；PSD / HDR 需先转 PNG 或 JPEG；默认聊天仍走 Pillow；WebP 直输走视频解码器单帧）；Windows 侧视频缓冲改 16 MiB 分块（修复 ≥4 GiB 视频单次写失败）；`video_no_pixel_aspect` / `audio_resample_sinc` 单次请求覆盖；媒体标记与位图数量不一致在原生分词前报错。**本插件的视觉路径（JPEG / PNG 图片 + `GenericMTMDChatHandler`）默认参数未变，三次真机跑图均正常。**
+- **其它上游新增（与本插件无交集）**：Qwen4-35B-A3B 首日支持（split GGUF / PLE / BF16 projector / 外部 MTP）；Muse Glimmer 1.5 图像与视频；SystemOne `Llama.create_decision()`（17 个决策头，含 Nemotron 3.5 Decision 8B、LFM3-D1）；`n_spans_max()`、`n_layer_swa()` / `n_swa()`、`state_seq_compat_id()`、`uses_kv_rows()`、`n_embd_nextn()`；MTP `n_embd_nextn()` 宽度修复与 DFlash2 `dflash.target_feature_tap`；CJK 单 token 反分词时延 **−28.8% ~ −30.4%**（上游基准）；`PTQ1_0` 三元量化与 `dkl_probes`；139 个 `ggml-alloc.h` / `ggml-backend.h` 公共函数绑定、`ggml_set_compute_type()` / `ggml_get_compute_type()`；`no_alloc=True` 选择 `LLAMA_LOAD_MODE_NONE`。**以上多为新模型 / 新能力 / 新绑定，纯文本与 Qwen3.5 视觉路径不受影响。**
+- **SYCL 侧 34 个提交（按本机 Qwen3.5-4B-Q4_K_M + B580 逐项判断）**：**本版没有 0.4.9 那种面向本模型的定向加速提交**，34 项以新能力与正确性修复为主。
+  - **命中本机但吞吐中性**：`#32733` ESIMD 分组 GEMM k-loop 抽成 `grouped_gemm_core`、`#34190` 按 dpas 宽度拆分 ESIMD grouped GEMM device image、`#34373` SYCL 2020 API 现代化替换、`#32728` / `#32730` XMX 兼容层与完整类型支持（基础设施）、`#34145` 延迟 graph 录制（`GGML_SYCL_ENABLE_GRAPH` 仍默认 `0`，不生效）、`#34435` 多 tile PVC 显存报告（B580 单 tile）、`#34895` 无 Xe2 dpas 的 AOT 构建裁剪（本机 JIT）。
+  - **不命中**：`#31313` lightning indexer 优化（`GGML_SYCL_LIGHTNING_INDEXER: 0`）、`#33024` MUL_MAT / MUL_MAT_ID 的 BF16 输出（本机 F32）、`#33385` / `#32981` 量化 scale 与 NVFP4 解码、`#33903` MoE 多 token MMVQ（本模型 dense）、`#34401` Inkling 2 专用融合、`#33697` top_k mask、`#34061` FA indexed bias、`#33538` OUT_PROD（Vulkan 标题）、`#34215` BF16 SSM_CONV（CPU / CUDA，不含 SYCL）；`#32703` / `#33323` 仅拒绝不支持的 FA K/V 类型组合。
+  - **正确性修复，无吞吐收益**：`#34567` add 测试、`#34671` bf16 GEMV 与 permuted fp16/bf16、`#34391` BF16 CONV_2D_DW 崩溃、`#33797` 批量 GROUP_NORM、`#33544` OUT_PROD 非连续 src0、`#32784` SCALE 非连续 src0、`#33696` convert_unary_nc 溢出、`#33657` get_rows int 溢出、`#34236` 标量 transpose 移植 SYCL、`#29672` PTQ1_0 类型、`#33609` COMMU_FAST 调试开关。
+
+### Changed (this build)
+
+- **零本地补丁**：本构建未应用任何本地 patch。
+- **打包方式不变（方案 A 精简版），剔除名单仍为 6 个**：`dnnl.dll`、`mkl_core.3.dll`、`mkl_sycl_blas.6.dll`、`mkl_tbb_thread.3.dll`、`tbb12.dll`、`mkl_intel_thread.3.dll`。本版 `lib/` 实际只产出其中 5 个（`mkl_tbb_thread.3.dll` 本次未生成），**零残留**；启动脚本必须保留 `call setvars.bat`。
+- **whl 体积 47.54 → 54.04 MiB（49,847,300 → 56,667,461 B）**，md5 **`c523eaf8c41af17411bc0951c4706a98`**。增量主要来自 `ggml-sycl.dll`（82,377,728 → 95,441,920 B，**+13,064,192 B / +12.46 MiB**），另有 `llama.dll` 4.91 → 5.40 MB、`mtmd.dll` 3.24 → 3.70 MB、`llama-common.dll` 5.94 → 6.10 MB、`ggml-cpu.dll` 1.59 → 1.64 MB、`ggml-base.dll` 0.98 → 1.00 MB。包结构 **51 条目 / 28 个 `.py` / 15 个 DLL 路径**（`bin/` 7 + `lib/` 8）；`.py` 由 26 增至 28 —— 新增 `llama_cpp/llama_decision.py` 与 `llama_cpp/_decision_runtime.py`，其余零增零删；与 `site-packages` **44 个源文件逐字节一致**，METADATA `Version: 0.4.11`。
+- **`dumpbin -dependents` 依赖集与 0.4.9 一致**：`ggml-sycl.dll` 仍依赖 `dnnl.dll` / `mkl_intel_thread.3.dll` / `mkl_sycl_blas.6.dll` / `tbb12.dll`、`libimalloc.dll` / `libiomp5md.dll` / `libmmd.dll` / `svml_dispmd.dll` / `sycl9.dll` / `ze_loader.dll`，**无新增第三方 DLL**。
+- **插件兼容性零改动（AST 逐函数比对）**：`Llama.__init__` **76** 个参数、`create_chat_completion` **55** 个参数、`GenericMTMDChatHandler.__init__` **6** 个参数，三项与 0.4.7 / 0.4.9 同口径完全一致；handler 七件套（`Qwen3VLChatHandler` / `Qwen25VLChatHandler` / `Qwen35ChatHandler` / `Qwen3ASRChatHandler` / `GenericMTMDChatHandler` / `MTMDBaseHandler` / `Llava15ChatHandler`）全部可用。**3 次真机跑图（冷 / 热默认 / 热 4096）全部正常输出。**
+- **显存工作集变化**：`SYCL0 compute buffer size` **490.0000 MiB**、`SYCL_Host compute buffer size` **33.0254 MiB**（0.4.9 为 513.0216 / 28.0254 —— **计算缓冲 −23.02 MiB、Host +5.00 MiB、合计 −18.02 MiB**）。冷跑、默认热跑、`max_tokens=4096` 热跑**三次均 `matches expectation`**，无泄漏。
+- **SYCL 环境变量 +7、无移除（源码字面量口径 48 → 55）**：新增 **`GGML_SYCL_ENABLE_COMMU_FAST`**（默认 `0`）、**`GGML_SYCL_GRAPH_RECORD_THRESHOLD`**（`8`）、**`GGML_SYCL_LIGHTNING_INDEXER`**（`0`）、**`GGML_SYCL_LIGHTNING_INDEXER_XMX_TYPES`**（`7`）、**`GGML_SYCL_LIGHTNING_INDEXER_XMX_SHAPES`**（`255`）、**`GGML_SYCL_XMX_EMULATED_HW`**（`0`）；**`GGML_SYCL_BMG_VRAM_CHECK` 更名为 `GGML_SYCL_VRAM_CHECK`**（默认 `1`，旧名仍作回退被读取）。`GGML_SYCL_ENABLE_GRAPH` 仍默认 `0`。
+- **⚠️ 冷跑 191.44 s（0.4.9 为 181.94 s，+5.2%）是一次性 JIT 变大**：`load time` 96.2 s（0.4.9 为 89.5 s），冷跑 `prompt eval` 149.4 s（0.4.9 为 130.5 s，**且本次图像 token 只有一半**）；`ggml-sycl.dll` 由 82.38 MB 增至 95.44 MB。缓存生效后 `load time` 回落至约 131 ms —— **升级 / 换驱动后第一次运行请忽略速度，第二次起才是真实水平。**
+- **构建配置**：零错误一次通过（**11 分 42 秒**）。宏状态 `GGML_SYCL_SUPPORT_XMX: yes`、`GGML_SYCL_GRAPH: yes`、`GGML_SYCL_SUPPORT_LEVEL_ZERO_API: yes`、`GGML_SYCL_SUPPORT_VMM: yes`、`GGML_SYCL_DNNL: yes`、`GGML_SYCL_F16: no`；设备枚举 `[level_zero:gpu:0] Intel Arc B580 Graphics` / 160 CU / 12526 MB / `Reorder=Y`。
+- **⚠️ 已知集成注意（延续 0.3.48 起）**：hybrid 视觉模型 + `ctx_checkpoints=0` 首 decode 崩溃。**本版 3 次真机跑均沿用 `ctx_checkpoints=-1`，仍未做专项复测**；建议继续沿用默认 `-1`（官方插件自 `1f0fc15` 起已默认 `-1`）。
+- **设备侧 checkpoint 日志瑕疵（延续 0.4.5 起）**：`saved device checkpoint ... size=0.00 MiB`，而上一行 `~llama_io_write_device: allocated 'SYCL0' buffer 50.250 MiB` 证明实际已分配 —— 属打印字段未填，不影响功能。
+
+### Performance (measured, Intel Arc B580)
+
+> 测试机与 0.4.9 相同：**Intel Arc B580 Graphics**（160 CU / 12526 MB / `Reorder=Y`）、oneAPI 2026.2、驱动 **`1.17.39894+6`**。**本版共 3 次真机跑**：① 冷跑（默认图像上限）、② 热跑（默认图像上限）、③ 热跑（`vision_image_max_tokens=4096`）。
+>
+> ⚠️ **0.4.11 起 `#33377` 把默认图像上限压到 2116 tokens**：同一张 1792×2304 图，0.4.9 用 **4032 tokens**（`nx=1792, ny=2304`），0.4.11 默认只用 **2080 tokens**（`nx=1280, ny=1664`）。因此 **② 与 0.4.9 不是同一输入，不能直接比**；只有 **③ 才是同输入严格对比**。
+
+**三次实测**：**Qwen3.5-4B-Uncensored-Q4_K_M + mmproj-BF16**（`n_ctx=8192`、`n_batch=2048`、`ctx_checkpoints=-1`、`memory_cleanup=full_cleanup`）：
+
+| 指标 | ③ 热跑 max=4096 | ② 热跑 默认上限 | ① 冷跑 默认上限 |
+|------|------------------|-----------------|-----------------|
+| 图像输入 | 1792×2304 | 1280×1664 | 1280×1664 |
+| 视觉 token / prompt token | 4032 / 4059 | 2080 / 2107 | 2080 / 2107 |
+| 图像编码 `clip_encode` | 1213 ms | 460 ms | 7831 ms |
+| 图像解码批次 | 1146 + 1475 ms | 1108 + 353 ms | 1393 + 354 ms |
+| `prompt eval` | **1304.65 t/s**（3111.19 ms / 4059 tok） | **1215.44 t/s**（1733.53 ms / 2107 tok） | 14.10 t/s（149421.92 ms / 2107 tok） |
+| 生成 | **96.00 t/s**（12635.93 ms / 1213 runs） | **101.93 t/s**（11154.49 ms / 1137 runs） | 46.89 t/s（26762.63 ms / 1255 runs） |
+| `load time` | 135.65 ms | 131.13 ms | 96215.74 ms |
+| 总耗时（插件 image timing） | 24.26 s（Prompt executed 25.93 s） | 20.51 s（22.13 s） | 191.44 s（201.27 s） |
+| 输出 token | 1213 | 1137 | 1255 |
+| SYCL 计算缓冲 | 490.0000 / 33.0254 MiB | 同左 | 同左 |
+
+**与 0.4.9 同输入对比（③ vs 0.4.9 热跑，均为 1792×2304 / 4032 / 4059）**：
+
+| 项 | 0.4.9 | 0.4.11（max=4096） | Δ |
+|----|-------|---------------------|---|
+| 图像编码 | 1099 ms | 1213 ms | +10.4% |
+| 图像解码 | 1123 + 1396 ms | 1146 + 1475 ms | +2.0% / +5.7% |
+| `prompt eval` | 1351.06 t/s | 1304.65 t/s | −3.4% |
+| 生成 | 97.33 t/s | 96.00 t/s | −1.4% |
+| 输出 token | 1144 | 1213 | +6.0%（输出更长，总耗时不可直接比） |
+| `load time` | 125.94 ms | 135.65 ms | 持平 |
+| SYCL 计算缓冲 | 513.02 / 28.03 MiB | 490.00 / 33.03 MiB | 合计 −18.02 MiB |
+
+> **结论：同输入下 0.4.11 基本持平** —— 生成 −1.4%、`prompt eval` −3.4%（与 0.4.7→0.4.9 时 ±1% 的运行波动同量级），图像编码 +10.4%（绝对 +114 ms，仍比 0.4.6 的 11158 ms 快 89%）。**本版 34 项 SYCL 提交以新能力与正确性为主，没有 0.4.9 `#32109` 那种定向优化，因此不应期待吞吐提升。**
+>
+> **默认上限下反而更快**：② 默认（2080 token）总耗时 **20.51 s**，比 0.4.9 的 21.40 s 快 4.2%，图像编码 1099 → 460 ms；代价是视觉细节随之降低。需要 0.4.9 级别的细节时把 `vision_image_max_tokens` 设 `4096`（③），上下文与耗时会回到 4032-token 水平。
+>
+> **② 生成 101.93 t/s 高于 4032 热跑的 96.00 t/s 不是矛盾**：上下文 2107 vs 4059 token，attention 工作量更小，属正常现象；同上下文比较只看 ③。
+>
+> **冷跑 191.44 s 比 0.4.9 的 181.94 s 慢 5% 是一次性 JIT 成本变大**（`load time` 89.5 → 96.2 s、冷 `prompt eval` 130.5 → 149.4 s，且本次输入 token 只有一半），不是稳态性能回退。缓存命中后 `load time` 回落到约 131 ms。
+
+### Environment
+
+| Item | Version |
+|------|---------|
+| Python | 3.13.11 |
+| Intel oneAPI | **2026.2.0 Build 20261001**（icx，clang 23） |
+| oneDNN | 3.13.2（随 oneAPI 2026.2 分发） |
+| GPU | Intel Arc B580 Graphics（160 CU / 12526 MB / `Reorder=Y`） |
+| SYCL runtime / driver | 20.1 / **1.17.39894+6** |
+| llama.cpp | **b13496**（`e922afc6`；llama.cpp 1.2.0 / GGML 1.3.0） |
+| 构建工具链 | Visual Studio 2022 BuildTools 17.14.27 + oneAPI `icx` 2026.2（`-fsycl`） |
+
+
 ## [0.4.9+sycl] - 2026-12-01
 
 > ### ⚠️ 升级本版前，请先把 Intel oneAPI 更新到 2026.2

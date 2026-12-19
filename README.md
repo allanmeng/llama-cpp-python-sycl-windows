@@ -10,75 +10,63 @@
 
 ---
 
-## 最新版本说明（v0.4.9+sycl · 2026-12-01）
+## 最新版本说明（v0.4.11+sycl · 2026-12-20）
 
-**核心亮点：图像编码快 10 倍（视觉编码器首次走上 oneDNN GPU 路径）+ 生成 +7.4% + 一次性跨越上游 0.4.8 / 0.4.9 两个版本（含 llama.cpp 1.0 破坏性 API 迁移）**
+**核心亮点：图像默认 token 上限改为 2116（同图 4032 → 2080 token，更快但细节减半）+ 一次性跨越上游 0.4.10-Milestone / 0.4.11（Qwen4、Muse Glimmer 1.5、Wuffs、SystemOne 决策 API）+ 插件零改动**
 
-- 升级至 llama-cpp-python **0.4.9**（基于 JamePeng `eee0c2e`，同步 llama.cpp `779b413a6` = **b12881**，子模块跨 **536 个提交**，零本地补丁；距 0.4.7 的 `c7c7055` 共 **71 个提交**，**一次性覆盖上游 0.4.8 + 0.4.9 两段**）
-- **🚀 本版是真正的性能版本，三项提升都能从源码定位（不是测量噪声）**：图像编码 **11158 → 1099 ms（−90.2%）**、生成 **90.66 → 97.33 t/s（+7.4%）**、同图总耗时 **38.22 → 23.00 s（−39.8%）**。详见下方性能段
-- **🖼️ 图像编码快 10 倍的原因（`#32109`）**：oneDNN SDPA 图的旧代码第一行就是 `if (!mask || ...) return false;` —— **必须有 mask 才走 GPU 融合路径**；而**视觉编码器是非因果、无 mask 的**，所以历版一直退回通用 SYCL FA。本版增加**无 mask 版 SDPA 图**（省掉 Add 节点，源码注释原文 *"e.g. vision encoders"*），视觉注意力首次走上 oneDNN。本机 `GGML_SYCL_FA_ONEDNN: 1`
-- **⚡ 生成 +7.4% 的原因（本模型是 GDN 混合架构，不是纯 SWA）**：模型元数据含 `qwen35.ssm.*`（`state_size = 128`、`conv_kernel = 4`）与 `full_attention_interval = 4`、`block_count = 32`，即 **24 层 gated delta net + 8 层全注意力**。前者命中 **`#31762` GDN ESIMD kernel**（触发条件 `S_v == 128`，本模型**精确匹配**）以及 `#32456` / `#31669` / `#31355`；后者命中 **`#30606` BMG D=256 单查询 FA vector kernel**（`key_length = 256`，B580 属 BMG G21）；全层再叠加 `#31753` 融合 ADD / RMS_NORM / MUL
-- **⚠️ 破坏性迁移（上游 0.4.8，本插件不受影响）**：llama.cpp 1.0 对齐 —— 移除 `LlamaModel.token_cls()` 与 `defrag_thold`，`GGML_PREC_DEFAULT` → `GGML_PREC_UNDEFINED`，RPC 协议 9 → 10；0.4.9 又把 Python 推理整体迁到 **`llama_batch_ext`**，并对**非因果 decode** 新增 `n_ubatch` 越界校验。**已逐项 grep 插件源码：上述符号零引用；插件走因果模式且大图按 `2048 + 1984` 分批喂入，校验不触发**
-- **⚠️ MTMD handler 现在绑定到 `Llama` 实例（上游 0.4.8）**：`MTMDBaseHandler` 拒绝初始化后的跨模型复用。**本插件在 `memory_cleanup != persistent` 时每轮新建 `Llama()`（每次得到新 handler），`persistent` 时复用同一实例 —— 两种路径都不踩**
-- **⚠️ 自建者必读——vendor pin 语义已变更**：0.4.7 时上游要求钉在 prune **之前**（`2a4daf0e0`），**本版 pin `779b413a6` 已包含 `ggml : prune` 与 `llama : prune`**，ABI 断裂由上游通过 1.0 迁移正式消化。**0.4.7 那条警告对 0.4.9 不再适用**；但也别拿 0.4.7 时代的 Python 绑定去配本版 DLL，两者 ABI 不兼容
-- **打包方式不变（方案 A 精简版），剔除项仍为 6 个**：`dnnl.dll`、`mkl_core.3.dll`、`mkl_sycl_blas.6.dll`、`mkl_tbb_thread.3.dll`、`tbb12.dll`、`mkl_intel_thread.3.dll`，**启动脚本必须保留 `call setvars.bat`**（去掉会静默回退 CPU）。`ggml-sycl.dll` 新增导入 `libimalloc.dll`（来自 `oneAPI/mkl/2026.2/bin`），**已在 `setvars.bat` 的 PATH 内，无需随包分发**
-- **whl 体积 43.13 → 47.54 MiB（45,220,961 → 49,847,300 B）**，增量几乎全部来自 `ggml-sycl.dll`（**75.46 → 82.38 MB，+6.60 MiB**，即新增的 ESIMD 融合 GEMM 与 GDN kernel）。包结构不变：**49 条目 / 26 个 `.py` / 15 个 DLL 路径**，6 个应剔除项零残留
-- **插件兼容性零改动**：`Llama.__init__` **76 参数**、`create_chat_completion` **55 参数**、`GenericMTMDChatHandler.__init__` **6 参数**，与 0.4.7 完全一致。[comfyui-sg-llama-cpp](https://github.com/allanmeng/comfyui-sg-llama-cpp) 无需改动
-- **显存工作集与 0.4.3 ~ 0.4.7 完全一致**：`SYCL0 compute buffer` **513.02 MiB**、`SYCL_Host` **28.03 MiB**，冷热两次均 `matches expectation`，未增长、无泄漏
-- **新增 3 个 SYCL 环境变量**：**`GGML_SYCL_FUSE_CONV_WINDOW`**（默认 `1`，融合循环卷积窗）、**`GGML_SYCL_MMID_ESIMD`**（默认 `1`，fused GEMM 走 register-operand ESIMD kernel、不落 SLM）、**`GGML_SYCL_FA_TILE_DEBUG`**（默认 `0`，仅调试用途）；按源码引用统计 **42 → 45**，无移除，`GGML_SYCL_ENABLE_GRAPH` 仍默认 `0`
-- **⚠️ 冷跑生成速度只有热跑一半，是本版新增现象，别误判**：新增的 decode-only kernel（GDN ESIMD / D=256 FA vector / 融合 RMS_NORM）只在 `n_tokens = 1` 时触发，**prefill 阶段碰不到、无法借 prefill 完成 JIT**，只能在首次生成时现场编译（约 13.6 s）。**升级或换驱动后的第一次运行请忽略速度，第二次起才是真实水平**
-- **`find_slot: non-consecutive token position` 告警已消失（改善）**：0.4.7 及以前每条图像 batch 刷 8 条，本版两次运行**均为零条**，应是 `llama_batch_ext` 迁移改变了 batch 位置检查路径
-- **构建备查**：零错误一次通过（**11 分 21 秒**）；宏状态 `XMX: yes` / `GRAPH: yes` / `LEVEL_ZERO: yes` / `VMM: yes` / `DNNL: yes` / `F16: no`，设备 `[level_zero:gpu:0]` / 160 CU / `Reorder=Y`
-- **⚠️ 已知集成注意（延续 0.3.48 起）：hybrid 视觉模型 + `ctx_checkpoints=0` 首 decode 崩溃**
+- 升级至 llama-cpp-python **0.4.11**（基于 JamePeng `6c8a126`，距 0.4.9 的 `eee0c2e` 共 **66 个提交**，覆盖 **0.4.10-Milestone + 0.4.11** 两段；同步 llama.cpp `779b413a6` → **`e922afc6`** = **b13496**，llama.cpp `1.1.0 → 1.2.0`、GGML `1.1.1 → 1.3.0`；子模块跨 **615 个提交**、其中 SYCL 侧 **34 项**；零本地补丁）
+- **⚠️ 本版最需要知道的变化：图像默认上限 2116 token（`#33377 mtmd: enforce no_realloc`）**：同一张 1792×2304 图，0.4.9 用 **4032 tokens**（`nx=1792, ny=2304`），0.4.11 默认只给 **2080 tokens**（`nx=1280, ny=1664`）——更快，但视觉细节随之下降。日志会打印 `image max tokens is capped to 2116 by default ... use --image-max-tokens to raise it`。**要恢复 0.4.9 的细节：把插件的 `vision_image_max_tokens` 从 `-1` 改成 `4096`（本版已实测该取值）**
+- **🚀 实测性能（Intel Arc B580，同输入严格对比 0.4.9）**：生成 **97.33 → 96.00 t/s（−1.4%）**、`prompt eval` **1351.06 → 1304.65 t/s（−3.4%）**、图像编码 **1099 → 1213 ms（+10.4%，绝对 +114 ms）**。**34 项 SYCL 提交以新能力与正确性为主，没有 0.4.9 `#32109` 那种定向优化，因此不期待吞吐提升**；同输入下整体基本持平。默认上限（2080 token）下总耗时 **20.51 s**（0.4.9 为 21.40 s，−4.2%，但视觉 token 减半）
+- **⚠️ 破坏性迁移（上游 0.4.10，本插件不受影响）**：`LlamaBatchExt` 删除 `decision_order` / `decision_group` 与 `llama_decision_order`、`llama_batch_ext_set_decision_order` / `..._decision_group` 绑定，改为显式 `pool_span` / `attn_scope`；RPC 协议 **10 → 12**。**已逐项 grep 插件源码：上述符号零引用**
+- **MTMD 媒体 ABI 对齐**：Python 侧视频元数据与媒体初始化布局对齐 llama.cpp `e43fe3ba5`（**自建者需用匹配 vendor revision 重建**；本 wheel 已按 `e922afc6` 重建）；新增 Wuffs 图片解码（JPEG / PNG / GIF / BMP / TGA / PPM / PGM；PSD / HDR 请先转 PNG 或 JPEG；默认聊天仍走 Pillow）、Windows 视频缓冲 16 MiB 分块、`video_no_pixel_aspect` / `audio_resample_sinc` 单次覆盖
+- **上游新能力（与本插件无交集）**：Qwen4-35B-A3B 首日支持、Muse Glimmer 1.5 图/视频、SystemOne `Llama.create_decision()`（17 个决策头）、`n_layer_swa()` / `n_swa()` / `state_seq_compat_id()` / `uses_kv_rows()` / `n_spans_max()` / `n_embd_nextn()`、`PTQ1_0` 三元量化、CJK 单 token 反分词 **−28.8% ~ −30.4%**
+- **打包方式不变（方案 A 精简版），剔除名单 6 个**：`dnnl.dll`、`mkl_core.3.dll`、`mkl_sycl_blas.6.dll`、`mkl_tbb_thread.3.dll`、`tbb12.dll`、`mkl_intel_thread.3.dll`（本版 `lib/` 实际只产出 5 个，均已剔除，零残留）；**启动脚本必须保留 `call setvars.bat`**。`ggml-sycl.dll` 的依赖集与 0.4.9 一致，无新增第三方 DLL
+- **whl 体积 47.54 → 54.04 MiB（56,667,461 B，md5 `c523eaf8c41af17411bc0951c4706a98`）**，增量主要来自 `ggml-sycl.dll`（82.38 → 95.44 MB，+12.46 MiB）；包结构 **51 条目 / 28 个 `.py` / 15 个 DLL 路径**（新增 `llama_decision.py`、`_decision_runtime.py`）
+- **插件兼容性零改动**：`Llama.__init__` **76 参数**、`create_chat_completion` **55 参数**、`GenericMTMDChatHandler.__init__` **6 参数**，与 0.4.7 / 0.4.9 同口径完全一致；handler 七件套齐全；**3 次真机跑图（冷 / 热默认 / 热 4096）全部正常**。[comfyui-sg-llama-cpp](https://github.com/allanmeng/comfyui-sg-llama-cpp) 无需任何改动
+- **显存工作集（变化）**：`SYCL0 compute buffer` **490.0000 MiB**、`SYCL_Host` **33.0254 MiB**（0.4.9 为 513.0216 / 28.0254 —— 计算缓冲 −23.02 MiB、Host +5.00 MiB，**合计 −18.02 MiB**）；三次运行均 `matches expectation`
+- **SYCL 环境变量 +7、无移除（源码字面量口径 48 → 55）**：新增 `GGML_SYCL_ENABLE_COMMU_FAST`（默认 `0`）、`GGML_SYCL_GRAPH_RECORD_THRESHOLD`（`8`）、`GGML_SYCL_LIGHTNING_INDEXER`（`0`）、`GGML_SYCL_LIGHTNING_INDEXER_XMX_TYPES`（`7`）、`GGML_SYCL_LIGHTNING_INDEXER_XMX_SHAPES`（`255`）、`GGML_SYCL_XMX_EMULATED_HW`（`0`）；`GGML_SYCL_BMG_VRAM_CHECK` 更名为 `GGML_SYCL_VRAM_CHECK`（默认 `1`，旧名仍作回退被读取）。`GGML_SYCL_ENABLE_GRAPH` 仍默认 `0`
+- **⚠️ 冷跑 191.44 s（0.4.9 为 181.94 s，+5.2%）是一次性 JIT 变大**：`load time` 96.2 s、冷 `prompt eval` 149.4 s（且本次输入 token 只有一半）；`ggml-sycl.dll` 82.38 → 95.44 MB。缓存命中后 `load time` 回落至约 131 ms —— **升级 / 换驱动后第一次运行请忽略速度**
+- **构建备查**：零错误一次通过（**11 分 42 秒**）；宏 `XMX: yes` / `GRAPH: yes` / `LEVEL_ZERO: yes` / `VMM: yes` / `DNNL: yes` / `F16: no`；设备 `[level_zero:gpu:0]` / 160 CU / 12526 MB / `Reorder=Y`
+- **⚠️ 已知集成注意（延续 0.3.48 起）：hybrid 视觉模型 + `ctx_checkpoints=0` 首 decode 崩溃** —— 建议沿用默认 `-1`；官方插件自 `1f0fc15` 起已默认 `-1`。**本版 3 次真机跑均用 `-1`，仍未做专项复测**
 
-- 现象：Qwen3.5 等 GDN 混合架构视觉模型（24 层 gated delta net + 8 层全注意力），大图（约 4000+ vision tokens）下 prefill 正常，但**首 decode token 崩溃**（`failed to prepare attention ubatches` / `failed to find a memory slot for batch of size 1`）
-- 根因：调用方传 `ctx_checkpoints=0` 会强制 hybrid 模型走 "Bypassing rollback" fast-path，大 prefill 下无槽余量给首 decode token
-- **本版状态：仍未做专项复测**。0.4.6 对 context 容量与采样器生命周期做过一轮安全清理（`n_ctx_seq`、超限 embedding 输入提前拒绝、采样器持有至 context 析构），0.4.9 又把 Python 推理整体迁到 `llama_batch_ext` 并对非因果 decode 加了 `n_ubatch` 越界提前校验；本次两次真机跑（冷 + 热）均沿用 `ctx_checkpoints=-1`，未触发该问题
-- 规避：**建议继续沿用 `ctx_checkpoints` 默认 `-1`**
-- **✅ 官方推荐插件已修复**：[comfyui-sg-llama-cpp](https://github.com/allanmeng/comfyui-sg-llama-cpp) 已在 `1f0fc15` 将 `ctx_checkpoints` 默认改为 `-1` 并加响应式 `n_ctx` hint。使用此插件无需手动处理
-- **本 wheel 本身无此 bug**：纯 `llama_cpp.Llama` 同模型同大图在 `n_ctx=8192` 下已验证正常
+**🚀 实测性能（Qwen3.5-4B 视觉模型 + 图像，0.4.11，Intel Arc B580）：**
 
-**🚀 实测性能（Qwen3.5-4B 视觉模型 + 图像，0.4.9，Intel Arc B580）：**
-
-> ✅ **本次热跑与 0.4.6 基线用的是同一张图**（1792×2304 / 4032 视觉 token / 4059 prompt token），因此**可以做全指标严格对比** —— 不再有 0.4.7 那种「图不同只能比速率」的限制。
+> 测试机与 0.4.9 相同（B580 / oneAPI 2026.2 / 驱动 `1.17.39894+6`）。⚠️ **本版共 3 次真机跑**：③ 热跑 `vision_image_max_tokens=4096`（与 0.4.9 同输入）、② 热跑默认、① 冷跑默认。
 >
-> ⚠️ **驱动有小幅变化**：`1.17.39894+4` → **`1.17.39894+6`**（同一 SYCL 20.1 主线，仅构建号递进），严格来说本次不是纯软件变量，但补丁号级差异不足以解释两位数百分比的变化。
+> ⚠️ **0.4.11 起 `#33377` 把默认图像上限压到 2116 tokens**：同一张 1792×2304 图，0.4.9 用 **4032 tokens**，0.4.11 默认只用 **2080 tokens**。**② 与 0.4.9 不是同一输入，不能直接比**；只有 **③ 才是同输入严格对比**。
 
-| 指标 | 大图 1792×2304（热跑） | 大图 1792×2304（冷跑，仅备查） |
-|------|------------------------|--------------------------------|
-| 视觉 token 数 | 4032 | 4032 |
-| 图像编码耗时 | **1099 ms**（clip_encode） | 10346 ms（clip_encode） |
-| 图像解码耗时 | 1123 ms（1/2）+ 1396 ms（2/2） | 1317 ms（1/2）+ 1381 ms（2/2） |
-| prompt eval | **1351.06 t/s**（3004.31 ms / 4059 tokens） | 31.11 t/s（130456.75 ms / 4059 tokens） |
-| 生成速度 | **97.33 t/s**（eval 11753.64 ms / 1144 runs） | 46.53 t/s（eval 26114.78 ms / 1215 runs） |
-| 总耗时 | **23.00 s** | 181.94 s |
-| load time | 125.94 ms | 89538.87 ms |
-| SYCL 计算缓冲 | SYCL0 513.02 MiB / SYCL_Host 28.03 MiB | 同左 |
+| 指标 | ③ 热跑 4096 | ② 热跑 默认 | ① 冷跑 默认 |
+|------|-------------|-------------|-------------|
+| 图像输入 | 1792×2304 | 1280×1664 | 1280×1664 |
+| 视觉 token / prompt token | 4032 / 4059 | 2080 / 2107 | 2080 / 2107 |
+| 图像编码 | **1213 ms** | 460 ms | 7831 ms |
+| 图像解码 | 1146 + 1475 ms | 1108 + 353 ms | 1393 + 354 ms |
+| `prompt eval` | **1304.65 t/s** | 1215.44 t/s | 14.10 t/s |
+| 生成 | **96.00 t/s** | 101.93 t/s | 46.89 t/s |
+| 总耗时（image timing） | 24.26 s | 20.51 s | 191.44 s |
+| Prompt executed | 25.93 s | 22.13 s | 201.27 s |
+| `load time` | 135.65 ms | 131.13 ms | 96215.74 ms |
+| 计算缓冲 | 490.00 / 33.03 MiB | 同左 | 同左 |
 
-**与 0.4.6 同图同 token 对比**（1792×2304 / 4032 tokens，均为热跑）：
+**与 0.4.9 同输入对比（均为热跑，1792×2304 / 4032 / 4059）：**
 
-| 项 | 0.4.6 | 0.4.9 | Δ |
-|----|-------|-------|---|
-| 图像编码 | 11158 ms | **1099 ms** | **−90.2%** |
-| prompt eval | 1330.03 t/s | **1351.06 t/s** | **+1.6%** |
-| 生成速度 | 90.66 t/s | **97.33 t/s** | **+7.4%** |
-| 总耗时 | 38.22 s | **23.00 s** | **−39.8%** |
-| SYCL 计算缓冲 | 513.02 / 28.03 MiB | 同左 | 一致 |
+| 项 | 0.4.9 | 0.4.11（max=4096） | Δ |
+|----|-------|------------------|---|
+| 图像编码 | 1099 ms | 1213 ms | +10.4% |
+| `prompt eval` | 1351.06 t/s | 1304.65 t/s | −3.4% |
+| 生成速度 | 97.33 t/s | 96.00 t/s | −1.4% |
+| 输出 token | 1144 | 1213 | 输出更长，总耗时不可直接比 |
+| 计算缓冲 | 513.02 / 28.03 MiB | 490.00 / 33.03 MiB | 合计 −18.02 MiB |
 
-> 测试场景：Qwen3.5-4B-Uncensored-Q4_K_M + mmproj-BF16，GDN 混合架构（24 层 gated delta net + 8 层全注意力），`ctx_checkpoints=-1`，`n_ctx=8192`，`n_batch=2048`（大图按 `2048 + 1984` 两批喂入）。
+> **同输入下本版基本持平**：生成 −1.4%、`prompt eval` −3.4%（与 0.4.7→0.4.9 时 ±1% 的运行波动同量级），图像编码 +10.4%（绝对仅 +114 ms，仍比 0.4.6 的 11158 ms 快 89%）。**本版 34 项 SYCL 提交以新能力与正确性为主，没有 0.4.9 `#32109` 那种定向优化，因此不应期待吞吐提升。**
 >
-> **三处增益均可从源码定位，不是测量噪声**：① **图像编码 −90%** = `#32109` 让视觉编码器的无 mask SDPA 首次走上 oneDNN GPU 路径（旧代码 `if (!mask || ...) return false;` 直接跳过整条路径）；② **生成 +7.4%** = 24/32 层 GDN 命中 `#31762` ESIMD kernel（`state_size = 128` 精确匹配）以及 `#32456` / `#31669` / `#31355`，8/32 层全注意力命中 `#30606` BMG D=256 FA vector kernel，全层再叠加 `#31753` 融合算子；③ **prefill +1.6%** 幅度小且合理 —— prefill 是批量矩阵乘，受益于 `#31428`（XMX 不落 SLM）与 `#31753`，而 GDN 的 ESIMD kernel 主要面向 decode，**不应被解读为「prefill 没优化」**。
+> **默认上限下反而更快**：② 默认（2080 token）总耗时 **20.51 s**，比 0.4.9 的 21.40 s 快 4.2%，图像编码 1099 → 460 ms；代价是视觉细节随之降低。需要 0.4.9 级别的细节时把 `vision_image_max_tokens` 设 `4096`（③），上下文与耗时会回到 4032-token 水平。
 >
-> **⚠️ 冷跑生成 46.53 t/s 只有热跑的一半，这是本版新增现象，请勿据此判断性能**：新增的 decode-only kernel（GDN ESIMD、D=256 FA vector、融合 RMS_NORM）只在 `n_tokens = 1` 时触发，**prefill 阶段完全碰不到它们，因此无法借 prefill 完成 JIT**；首次生成要现场编译，代价约 **13.6 s**。同类成本在图像编码上同样存在（冷跑 10346 ms vs 热跑 1099 ms，约 9.2 s JIT）。**0.4.7 及以前冷跑生成与热跑几乎一致（90.53 vs 90.02），正是因为当时没有 decode-only 的新 kernel。**
+> **② 生成 101.93 t/s 高于 4032 热跑的 96.00 t/s**：上下文 2107 vs 4059 token，attention 工作量更小，属正常现象；同上下文比较只看 ③。
 >
-> **该成本一次性**：`load time` 从 89538.87 ms 回落至 125.94 ms，即证明 Level Zero 的 program cache 已生效。**升级 / 换驱动后的第一次运行请忽略速度，第二次起才是真实水平。**
+> **冷跑 191.44 s 比 0.4.9 的 181.94 s 慢 5% 是一次性 JIT 成本变大**（`load time` 89.5 → 96.2 s），不是稳态回退；缓存命中后回落到约 131 ms。
 
-**社区反馈：**
-
-> ✅ **"Qwen 3.8 27B working fine with `llama_multimodal.GenericMTMDChatHandler`"** —— 视觉模型兼容性良好
-> 详见：https://github.com/JamePeng/llama-cpp-python/discussions/169#discussioncomment-18036209
-
-**安装包**：`llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl`（**47.54 MiB / 49,847,300 B**，md5 `43ad5b2d962c453327a88a9ebe9f0877`，精简版，**需预装 oneAPI 2026.2** 且启动脚本必须保留 `setvars.bat`）
+**安装包**：`llama_cpp_python-0.4.11+sycl-cp313-cp313-win_amd64.whl`（**54.04 MiB / 56,667,461 B**，md5 `c523eaf8c41af17411bc0951c4706a98`，精简版，**需预装 oneAPI 2026.2** 且启动脚本必须保留 `setvars.bat`）
 
 > 📥 **oneAPI 2026.2 下载**
 >
@@ -115,7 +103,7 @@ pip uninstall llama-cpp-python -y
 #### 步骤 2：安装新版本 whl
 
 ```bat
-pip install llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl
+pip install llama_cpp_python-0.4.11+sycl-cp313-cp313-win_amd64.whl
 ```
 
 #### 步骤 3：更新 ComfyUI 插件
@@ -156,7 +144,7 @@ git clone https://github.com/allanmeng/comfyui-sg-llama-cpp
 
 ### 2. whl 打包方式：方案 A（精简版，不含 oneAPI 运行时）
 
-自 0.3.45 起，发布的 whl 采用**方案 A（精简版）**：**不包含** oneAPI 运行时 DLL（`dnnl.dll`、`mkl_core.3.dll`、`mkl_sycl_blas.6.dll`、`mkl_tbb_thread.3.dll`、`tbb12.dll`、`mkl_intel_thread.3.dll` 均已移除），whl 体积 0.4.3~0.4.7 约 36–43 MB，**0.4.9 起约 47.5 MB**（增量来自新增的 ESIMD 融合 GEMM 与 GDN kernel，位于 `ggml-sycl.dll`）。
+自 0.3.45 起，发布的 whl 采用**方案 A（精简版）**：**不包含** oneAPI 运行时 DLL（`dnnl.dll`、`mkl_core.3.dll`、`mkl_sycl_blas.6.dll`、`mkl_tbb_thread.3.dll`、`tbb12.dll`、`mkl_intel_thread.3.dll` 均已移除），whl 体积 0.4.3~0.4.7 约 36–43 MB，**0.4.9 约 47.5 MB、0.4.11 起约 54 MB**（0.4.9 的增量来自 ESIMD 融合 GEMM 与 GDN kernel，0.4.11 的增量主要来自 `ggml-sycl.dll` 的 XMX 兼容层与设备镜像）。
 
 > **🆕 自 0.4.7 起剔除项增至 6 个**：新增 **`mkl_intel_thread.3.dll`**（38.95 MiB）—— oneAPI 2026.2 编出的 `ggml-sycl.dll` 新增依赖它。若不剔除，whl 会从 43 MB 膨胀到约 84 MB。**该 DLL 与其他被剔除项一样由目标机的 oneAPI 提供**，因此启动脚本里的 `setvars.bat` 不可省略。
 
@@ -232,6 +220,7 @@ https://www.intel.com/content/www/us/en/developer/tools/oneapi/base-toolkit-down
 
 | 版本 | 文件 | 大小 |
 |------|------|------|
+| 0.4.11 | `llama_cpp_python-0.4.11+sycl-cp313-cp313-win_amd64.whl` | ~54 MB |
 | 0.4.9 | `llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl` | ~47.5 MB |
 | 0.4.7 | `llama_cpp_python-0.4.7+sycl-cp313-cp313-win_amd64.whl` | ~43 MB |
 | 0.4.6 | `llama_cpp_python-0.4.6+sycl-cp313-cp313-win_amd64.whl` | ~43 MB |
@@ -267,7 +256,7 @@ https://www.intel.com/content/www/us/en/developer/tools/oneapi/base-toolkit-down
 
 ```bat
 pip uninstall llama-cpp-python -y
-pip install llama_cpp_python-0.4.9+sycl-cp313-cp313-win_amd64.whl
+pip install llama_cpp_python-0.4.11+sycl-cp313-cp313-win_amd64.whl
 ```
 
 先 uninstall 再 install 是最干净的安装方式。
